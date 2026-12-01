@@ -7,9 +7,9 @@ or from a GEDCOM (.ged) file exported from another family tree app. The app name
 One site serves many families: anyone can sign in and start a tree, and each tree is visible only to the relatives
 invited to it (see `docs/multi-tree-plan.md`).
 
-- **Browser app** (`src/`): Angular 20 + D3.js. Signs in with Supabase, reads and writes the tree through the API.
-- **API server** (`server/`, its own repository: https://github.com/pbrajesh/kudumbam-app): Express 5 + PostgreSQL. Checks each sign-in token and who is allowed to do what.
-- **Supabase**: sign-in only (Google and email links). It does not hold any family data.
+- **Browser app** (`src/`): Angular 20 + D3.js. Reads and writes the tree through the API.
+- **API server** (`server/`, its own repository: https://github.com/pbrajesh/kudumbam-app): Express 5 + PostgreSQL. Runs Google sign-in and checks who is allowed to do what.
+- **Supabase**: an optional daily off-site copy of the database. It is not used for sign-in.
 
 Requires Node 22.18+.
 
@@ -31,7 +31,6 @@ flowchart LR
     end
 
     subgraph Supabase["Supabase"]
-        Auth["Supabase Auth<br/>Google + email links"]
         Copy[("Supabase Postgres<br/>schema familytree_backup")]
     end
 
@@ -39,19 +38,18 @@ flowchart LR
     Apache -- "everything else" --> Static
     Apache -- "/api/*" --> API
     API -- "SQL" --> PG
-    Browser -- "sign in, get access token" --> Auth
-    Auth -. "OAuth" .-> Google
-    API -. "checks tokens against<br/>public keys (JWKS)" .-> Auth
+    Browser -. "choose account" .-> Google
+    API -. "code → ID token<br/>(checked against Google's keys)" .-> Google
     PG -- "nightly 03:30<br/>family-tree-backup.timer" --> Dumps
     PG -- "daily 16:00 IST<br/>family-tree-supabase.timer" --> Copy
 ```
 
-- **Browser app** (this repository): served as static files by Apache on the Pi. It signs in directly with Supabase
-  (Google or an email link) and sends the access token with every `/api` call.
+- **Browser app** (this repository): served as static files by Apache on the Pi. “Continue with Google” goes to
+  `/api/auth/google`; after Google the API sets an HttpOnly session cookie that every `/api` call carries.
 - **Apache** serves `/opt/family-tree/app` and passes `/api/*` to the API on `127.0.0.1:3000`, so the app and the API
   share one address and need no CORS set-up. Relatives reach it through a Cloudflare Tunnel or port forwarding.
-- **API server** ([kudumbam-app](https://github.com/pbrajesh/kudumbam-app)): checks each token against Supabase's
-  public keys (no Supabase secret) and reads and writes the local PostgreSQL. All family data stays on the Pi.
+- **API server** ([kudumbam-app](https://github.com/pbrajesh/kudumbam-app)): runs the Google sign-in (OpenID Connect
+  with PKCE), keeps sessions, and reads and writes the local PostgreSQL. All family data stays on the Pi.
 - **Backups:** `backup-db.sh` dumps the database every night at 03:30 into `/var/backups/family-tree` (14 days kept),
   and `supabase-sync.sh` copies it daily at 16:00 IST into the private `familytree_backup` schema of the Supabase
   Postgres. Both run from systemd timers; see [deploy/raspberry-pi/README.md](deploy/raspberry-pi/README.md#backups).
@@ -72,23 +70,19 @@ git clone https://github.com/pbrajesh/kudumbam-app.git server
 
 ## Set up
 
-### 1. Supabase (sign-in only)
-1. Create a project at supabase.com.
-2. **Authentication → Sign In / Providers**: enable **Email** (magic link) and **Google**
-   (Google needs an OAuth client from Google Cloud Console; Supabase shows the redirect URL to give Google).
-3. **Authentication → URL Configuration**: Site URL `http://localhost:4200`; add your production URL to the
-   redirect URLs when you have one.
-4. **Project Settings → JWT Keys**: make sure the project uses the newer asymmetric signing keys (ES256/RS256).
-   The API checks tokens with the public keys and needs no Supabase secret.
-5. **Project Settings → API Keys**: copy the project URL and the **publishable** key (`sb_publishable_…`)
-   into `src/environments/environment.ts` (and `environment.production.ts`).
-   Never put the secret key (`sb_secret_…`) in the app.
+### 1. Google sign-in
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a project. **APIs & Services → OAuth consent
+   screen**: External, app name, support email, scopes `openid`, `email`, `profile`; publish it when you go live.
+2. **Credentials → Create credentials → OAuth client ID**, type **Web application**, with authorized redirect URI
+   `http://localhost:4200/api/auth/google/callback` (add `https://<your domain>/api/auth/google/callback` later).
+3. Put the client ID and secret in `server/.env` (next step). Nothing about sign-in goes in `src/environments/`:
+   the browser never sees a Google token or the secret.
 
 ### 2. Database and API server
 ```bash
 cd server
 npm install
-cp .env.example .env          # then set SUPABASE_URL in .env
+cp .env.example .env          # then set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env
 npm run db:dev                # terminal 1: local PostgreSQL (PGlite, nothing to install), port 54329
 npm run member -- create-tree "The Example family" you@example.com   # terminal 2: your tree, you as owner
 npm start                     # terminal 2: API on http://localhost:3000
@@ -178,25 +172,26 @@ On your PC, after `npm run build`, `deploy/raspberry-pi/package.sh` zips the app
 `deploy/package.sh` (in kudumbam-app) zips the API; on the Pi, `install-server.sh` installs or updates the API and `install-web.sh` the app.
 
 **On hosted services instead:** three pieces — the Angular app (static files), the API server with a PostgreSQL
-database, and Supabase (sign-in).
+database, and a Google OAuth client. Sign-in uses a cookie for `/api` on the app's own address, so the app host must
+pass `/api/*` through to the API (a proxy rewrite) rather than the app calling another domain.
 
 1. **Database:** a managed PostgreSQL **15 or newer** with daily backups (Neon, Render, Railway, Supabase Postgres…).
    Copy its connection string. Tables are created by the API on its first start.
 2. **API server** (Render, Railway, Fly.io, or any machine with Node 22.18+): root folder `server`, build command
    `npm ci`, start command `npm start`. Environment variables:
    - `DATABASE_URL` — from step 1 (no `PG_POOL_MAX`)
-   - `SUPABASE_URL` — your Supabase project URL
-   - `CORS_ORIGINS` — the app's address, e.g. `https://family.example.com`
+   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` — from step 1 of Set up
+   - `PUBLIC_URL` — the app's address, e.g. `https://family.example.com`
    - `TRUST_PROXY=1` — these hosts put a proxy in front of the API
    - optional: `MAX_TREES_PER_USER`, `MAX_MEMBERS_PER_TREE`, `MAX_PEOPLE_PER_TREE`
 
    Check `https://<api address>/api/health` answers `{"ok":true}`.
-3. **App:** set `apiUrl` (the API's address) and, if you like, `privacyContact` in
+3. **App:** leave `apiUrl` empty, set `privacyContact` if you like in
    `src/environments/environment.production.ts`, run `npm run build`, and publish `dist/family-tree/browser`
    (Netlify, Vercel, Cloudflare Pages…). The host must send `index.html` for paths it has no file for, so links like
-   `/t/<id>` open directly: Netlify reads the included `_redirects`; on Vercel add a rewrite of `/(.*)` to `/index.html`.
-4. **Supabase:** Authentication → URL Configuration: Site URL = the app's address, and add it to Redirect URLs.
-   Add custom SMTP (e.g. Resend) before many people sign in — the built-in email only sends a few an hour.
+   `/t/<id>` open directly: Netlify reads the included `_redirects`; on Vercel add a rewrite of `/(.*)` to `/index.html`. Add a proxy rewrite
+   first, e.g. on Netlify `/api/*  https://<api address>/api/:splat  200` above the existing line.
+4. **Google:** add `https://<app address>/api/auth/google/callback` to the OAuth client's redirect URIs.
 5. **Before inviting others:** read `/privacy` and adjust it to your situation, and move your own tree across
    (export a .ged here, import it there, or point `DATABASE_URL` at a copy of your database).
 
@@ -208,7 +203,7 @@ database, and Supabase (sign-in).
 | `src/app/models.ts` | `Person`, `Family`, `TreeData` types and name/date helpers (the server has a copy of the types) |
 | `src/app/family-store.service.ts` | Signal store: selection, focus, edits, undo/redo, saving to the API |
 | `src/app/tree-api.service.ts` | Calls to the API server |
-| `src/app/auth.service.ts`, `auth.interceptor.ts` | Supabase sign-in; adds the sign-in token to API calls |
+| `src/app/auth.service.ts`, `auth.interceptor.ts` | Who is signed in (`/api/auth/session`), Google sign-in redirect, sign-out; API calls carry the session cookie and a 401 shows the sign-in screen |
 | `src/app/login.component.ts` | Sign-in screen |
 | `src/app/tree-layout.ts` | Hourglass layout with `d3.hierarchy` + `d3.tree` (couples drawn side by side) |
 | `src/app/tree-view.component.ts` | D3 rendering, zoom/pan, transitions, keyboard access |

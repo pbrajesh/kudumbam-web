@@ -1,59 +1,50 @@
 import { Injectable, computed, signal } from '@angular/core';
-import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js';
 import { environment } from '../environments/environment';
 
-/** Supabase is used for sign-in only; the tree itself comes from our own API. */
+export interface SignedInUser { id: string; email: string }
+
+/**
+ * Sign-in is Google, run by our own API (`/api/auth/*`): the browser only follows redirects and then holds an
+ * HttpOnly session cookie that scripts cannot read. This service asks the API who is signed in.
+ */
 @Injectable({ providedIn: 'root' })
 export class AuthService {
-  readonly configured = !environment.supabaseUrl.includes('your-project-ref')
-    && !environment.supabasePublishableKey.includes('REPLACE_ME');
-  private readonly client: SupabaseClient | null = this.configured
-    ? createClient(environment.supabaseUrl, environment.supabasePublishableKey)
-    : null;
-
-  readonly session = signal<Session | null>(null);
-  /** False until the stored session (or the one in a sign-in redirect URL) has been read. */
-  readonly ready = signal(!this.client);
-  readonly email = computed(() => this.session()?.user.email ?? '');
-  /** Changes only when a different user signs in, not on every token refresh. */
-  readonly userId = computed(() => this.session()?.user.id ?? null);
+  readonly session = signal<SignedInUser | null>(null);
+  /** False until the API has said whether someone is signed in. */
+  readonly ready = signal(false);
+  readonly email = computed(() => this.session()?.email ?? '');
+  /** Changes only when a different user signs in. */
+  readonly userId = computed(() => this.session()?.id ?? null);
 
   constructor() {
-    if (!this.client) return;
-    this.client.auth.getSession()
-      .then(({ data }) => this.session.set(data.session))
-      .finally(() => this.ready.set(true));
-    this.client.auth.onAuthStateChange((_event, s) => this.session.set(s));
+    void this.refresh().finally(() => this.ready.set(true));
   }
 
-  /** Current access token, refreshed first if it has expired. */
-  async accessToken(): Promise<string | null> {
-    if (!this.client) return null;
-    const { data } = await this.client.auth.getSession();
-    return data.session?.access_token ?? null;
+  /** Ask the API who is signed in. A network error leaves the current state as it is. */
+  async refresh(): Promise<void> {
+    try {
+      const res = await fetch(`${environment.apiUrl}/api/auth/session`, { credentials: 'include' });
+      if (!res.ok) return;
+      const { user } = await res.json() as { user: SignedInUser | null };
+      if (user?.id !== this.session()?.id) this.session.set(user ?? null);
+    } catch { /* offline: keep what we have */ }
   }
 
-  async signInWithGoogle(): Promise<void> {
-    const { error } = await this.requireClient().auth.signInWithOAuth({
-      provider: 'google', options: { redirectTo: location.origin },
-    });
-    if (error) throw error;
-  }
-
-  async sendMagicLink(email: string): Promise<void> {
-    const { error } = await this.requireClient().auth.signInWithOtp({
-      email, options: { emailRedirectTo: location.origin },
-    });
-    if (error) throw error;
-  }
-
-  async signOut(): Promise<void> {
-    await this.client?.auth.signOut();
+  /** The API answered 401: the session has ended (expired, signed out elsewhere, account deleted). */
+  sessionEnded(): void {
     this.session.set(null);
   }
 
-  private requireClient(): SupabaseClient {
-    if (!this.client) throw new Error('Sign-in is not set up: add your Supabase details to src/environments/environment.ts.');
-    return this.client;
+  /** Leaves the page: the API sends the person to Google and back to the front page. */
+  signInWithGoogle(): void {
+    location.assign(`${environment.apiUrl}/api/auth/google`);
+  }
+
+  async signOut(): Promise<void> {
+    try {
+      await fetch(`${environment.apiUrl}/api/auth/logout`, { method: 'POST', credentials: 'include' });
+    } finally {
+      this.session.set(null);
+    }
   }
 }

@@ -45,8 +45,8 @@ import { AuthService } from './auth.service';
         <h3>Getting started</h3>
         <ol>
           <li>Open the link a relative sent you, or the site's address.</li>
-          <li>Sign in with <strong>Continue with Google</strong>, or type your email address and choose
-            <strong>Email me a link</strong>, then open the link in that email.</li>
+          <li>Sign in with <strong>Continue with Google</strong> and pick your Google account. You stay signed in on
+            that device for 30 days after your last visit.</li>
           <li><strong>My trees</strong> lists every tree you belong to and your role in each. Pick one to open it.</li>
         </ol>
         <p><strong>No tree showing up?</strong> You only see a tree after an owner adds you, and only when you sign in
@@ -160,8 +160,8 @@ import { AuthService } from './auth.service';
           <li>The site does not send emails: {{ appName }} shows a ready-made message with the tree's link. Choose
             <strong>Copy message</strong> and send it by WhatsApp, email or text.</li>
           <li>They get access the first time they sign in with that address. Until then the list shows
-            <em>invited · not signed in yet</em>. Use the address they actually sign in with — for Google sign-in, their
-            Google account's address.</li>
+            <em>invited · not signed in yet</em>. Use the address of their Google account, because that is
+            what they sign in with.</li>
         </ol>
         <p>In the same list you can change anyone's role, or remove someone with <strong>⨯</strong> (it asks you to
           confirm). Every tree keeps at least one owner.</p>

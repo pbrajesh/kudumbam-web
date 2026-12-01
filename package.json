@@ -14,7 +14,6 @@
     "@angular/core": "^20.3.0",
     "@angular/platform-browser": "^20.3.0",
     "@angular/router": "^20.3.34",
-    "@supabase/supabase-js": "^2.118.0",
     "d3": "^7.9.0",
     "rxjs": "~7.8.0",
     "tslib": "^2.6.0"

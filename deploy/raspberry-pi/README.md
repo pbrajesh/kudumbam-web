@@ -1,8 +1,8 @@
 # Running the family tree on a Raspberry Pi (headless)
 
 Everything runs on the Pi: **PostgreSQL** (the data), the **API** (Node, a systemd service) and **Apache** (already
-installed on the Pi), which serves the app and passes `/api` to the API — one address, so no CORS set-up is needed. Supabase still does
-sign-in. Relatives reach the Pi from the internet through a **Cloudflare Tunnel** (recommended: nothing is opened on
+installed on the Pi), which serves the app and passes `/api` to the API — one address, so no CORS set-up is needed. The API
+handles Google sign-in itself; Supabase only keeps a daily off-site copy of the database (optional, step below). Relatives reach the Pi from the internet through a **Cloudflare Tunnel** (recommended: nothing is opened on
 your router) or through **port forwarding** on your router.
 
 ```
@@ -115,7 +115,10 @@ sudo nano /opt/family-tree/server/.env
 
 ```ini
 DATABASE_URL=postgresql://familytree@/familytree?host=/var/run/postgresql
-SUPABASE_URL=https://vyzygojjbhxqcpknasmm.supabase.co
+# Google sign-in: see step 9. PUBLIC_URL is your address from step 8, without a trailing slash.
+GOOGLE_CLIENT_ID=…apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=…
+PUBLIC_URL=https://family.example.com
 PORT=3000
 # Apache alone in front: 1.  Cloudflare Tunnel + Apache: 2.
 TRUST_PROXY=2
@@ -185,15 +188,23 @@ Cloudflare (free plan is enough).
 4. Set `TRUST_PROXY=1` in `.env` and `sudo systemctl restart family-tree-api`.
 5. Firewall: `sudo apt install -y ufw && sudo ufw allow OpenSSH && sudo ufw allow 80,443/tcp && sudo ufw enable`
 
-## 9. Supabase settings
+## 9. Google sign-in
 
-In your Supabase project, **Authentication → URL Configuration**:
+In [Google Cloud Console](https://console.cloud.google.com/):
 
-- **Site URL:** `https://family.example.com` (your address from step 8)
-- **Redirect URLs:** add `https://family.example.com/**` (keep `http://localhost:4200/**` for development)
+1. Create a project (or pick one). **APIs & Services → OAuth consent screen**: user type **External**, the app's name,
+   your email as support and developer contact, scopes `openid`, `email` and `profile`. Then **Publish app** so any
+   Google account can sign in (while it is "Testing", only the test users you list can). These scopes need no review.
+2. **APIs & Services → Credentials → Create credentials → OAuth client ID**, application type **Web application**.
+3. **Authorized redirect URIs:** `https://family.example.com/api/auth/google/callback` (your address from step 8) and,
+   for development, `http://localhost:4200/api/auth/google/callback`.
+4. Copy the client ID and secret into `/opt/family-tree/server/.env` (step 5) and
+   `sudo systemctl restart family-tree-api`.
 
-Before many relatives sign in, set up **custom SMTP** (Authentication → Emails → SMTP, e.g. Resend): Supabase's
-built-in email only sends a few sign-in emails per hour.
+Moving from Supabase sign-in: nothing to do for existing members. The first time someone signs in with Google, the
+API matches them by their Google account's (verified) email address and they keep their trees and roles. Someone who
+used the email link with an address that is not a Google account must be added again (Members) with their Google
+address. You can then turn off Authentication in the Supabase project; the off-site copy does not use it.
 
 ## 10. Your own tree
 
@@ -309,6 +320,7 @@ sudo systemctl start family-tree-api
   PostgreSQL on the local socket only.
 - Use SSH keys and turn off password log-in (`PasswordAuthentication no` in `/etc/ssh/sshd_config`) once keys work.
 - The API runs as an unprivileged user with a read-only view of the system (see `family-tree-api.service`).
-- Apache sends a strict Content Security Policy: only this site's code runs, and it may only talk to this site and
-  to your Supabase project. If you change Supabase projects, update that address in the Apache site.
-- Access logs leave out sign-in tokens and the email typed when deleting an account.
+- Apache sends a strict Content Security Policy: only this site's code runs, and it may only talk to this site.
+- Sign-in is an HttpOnly, SameSite=Lax cookie limited to `/api` (Secure when `PUBLIC_URL` is https); the database
+  keeps only a hash of it. Keep `GOOGLE_CLIENT_SECRET` only in the API's `.env` (mode 640).
+- Access logs leave out query strings, so Google sign-in codes and the email typed when deleting an account.
