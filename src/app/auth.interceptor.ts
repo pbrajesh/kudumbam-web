@@ -1,14 +1,17 @@
-import { HttpInterceptorFn } from '@angular/common/http';
+import { HttpErrorResponse, HttpInterceptorFn } from '@angular/common/http';
 import { inject } from '@angular/core';
-import { from, switchMap } from 'rxjs';
+import { tap } from 'rxjs';
 import { environment } from '../environments/environment';
 import { AuthService } from './auth.service';
 
-/** Adds `Authorization: Bearer <Supabase access token>` to calls to our API, and only those. */
+/**
+ * Calls to our API carry the session cookie (also when the API is on another subdomain), and a 401 from it means the
+ * session is over, so the sign-in screen is shown. Other requests are left alone.
+ */
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
   if (!req.url.startsWith(`${environment.apiUrl}/api/`)) return next(req);
   const auth = inject(AuthService);
-  return from(auth.accessToken()).pipe(
-    switchMap(token => next(token ? req.clone({ setHeaders: { Authorization: `Bearer ${token}` } }) : req)),
+  return next(req.clone({ withCredentials: true })).pipe(
+    tap({ error: (e: unknown) => { if (e instanceof HttpErrorResponse && e.status === 401) auth.sessionEnded(); } }),
   );
 };

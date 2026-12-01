@@ -20,15 +20,16 @@ import { AuthService } from './auth.service';
 
       <h3>What is stored</h3>
       <ul>
-        <li><strong>Your email address and a sign-in ID.</strong> Sign-in is handled by Supabase, which emails you sign-in
-          links (or uses your Google account) and tells this site who you are.</li>
+        <li><strong>Your email address, name and a sign-in ID from your Google account.</strong> You sign in with
+          Google, which tells this site who you are. The site never sees your Google password and asks for nothing
+          else from your Google account.</li>
         <li><strong>The family trees you and your relatives add:</strong> names, sex, dates and places of birth and death,
           marriages and notes — about people who have died and about living people.</li>
         <li><strong>Who belongs to each tree</strong> and their role (viewer, editor or owner), and who last changed each
           person or family.</li>
         <li><strong>Which person in a tree you are</strong>, if you choose “This is me” on a person (an owner confirms it)
           or an owner links you. Other members of that tree can see it. You can remove it at any time with “This isn't me”.</li>
-        <li><strong>In your browser only:</strong> your sign-in session, the tree you opened last and the person you last
+        <li><strong>In your browser only:</strong> a sign-in cookie that keeps you signed in for up to 30 days, the tree you opened last and the person you last
           centred on. Nothing else is tracked: no advertising, no analytics, no tracking cookies.</li>
       </ul>
 
@@ -48,12 +49,9 @@ import { AuthService } from './auth.service';
         <li><strong>Leave a tree</strong> from its Members screen.</li>
         <li><strong>Delete a tree</strong> (owners) from its Settings: everyone and everything in it is removed.</li>
         <li><strong>Delete your account</strong> from the My trees page: you leave every tree, trees that only you belong
-          to are deleted, and your email is removed from the record of who changed what. If you are the only owner of a
+          to are deleted, your sign-in record is deleted, and your email is removed from the record of who changed what. If you are the only owner of a
           tree other people use, make someone else an owner (or delete the tree) first.</li>
         <li>Deleted data can remain in the site's backups for a short time until they expire.</li>
-        <li>Your sign-in record at Supabase (your email address) is removed on request{{ contact ? '' : ' to the people who run this site' }}.
-          @if (contact) { Write to <a [href]="'mailto:' + contact">{{ contact }}</a>. }
-        </li>
       </ul>
 
       @if (contact) {

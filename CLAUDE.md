@@ -1,15 +1,17 @@
 # Kudumbam family tree — notes for Claude Code
 
 Shared, editable family tree for any family. Angular 20 (standalone components, signals, zoneless) + D3.js v7 in the browser; Express 5 +
-PostgreSQL API in `server/`; Supabase for sign-in only. See README.md for setup and usage.
+PostgreSQL API in `server/`; Google sign-in run by the API (Supabase only holds an off-site DB copy). See README.md for setup and usage.
 
 ## Resuming (paused 22 Oct 2026, after multi-tree phase 2)
 - Start everything (each in its own terminal, Node from `D:\nodejs-v24.11.0` on PATH):
   `cd server && npm run db:dev` → `cd server && npm start` → `npm start` (app on http://localhost:4200).
 - The owner's real dev data is in `server/.pgdata` (PGlite); latest safety copy `data/backup-2026-10-21T19-09-55-173Z.json`.
   Run `npm run backup` before any migration.
-- Supabase project `vyzygojjbhxqcpknasmm`: email sign-in on, Google off; Site URL / redirect must be
-  `http://localhost:4200`. The owner's tree still uses the default surname rule; they meant to switch it to
+- 1 Dec 2026: **Supabase Auth replaced by Google sign-in in the API** (kudumbam-app migration 004: `users`,
+  `sessions`; `src/google.ts`). Needs `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `PUBLIC_URL` in `server/.env` and an
+  OAuth client with redirect URI `<PUBLIC_URL>/api/auth/google/callback`. Existing members are matched by email on
+  their first Google sign-in and keep their Supabase user ID. Email-link sign-in is gone. The owner's tree still uses the default surname rule; they meant to switch it to
   "Father's given name" in Settings.
 - **`server/` is its own git repository**: https://github.com/pbrajesh/kudumbam-app (public), branch `main`
   (first commit 23 Oct 2026). Commit and push server changes from inside `server/`. It is self-contained: its data
@@ -114,9 +116,9 @@ PostgreSQL API in `server/`; Supabase for sign-in only. See README.md for setup 
 - The store holds `trees` (`loadTrees()`, `treesStatus`) and the tree on screen (`treeId`, `openTree(id)` from
   the URL, `load()` to refresh; `status` includes `not-found`). `createTree` returns the new ID; `deleteTree` /
   `leaveTree` clear `treeId`, and the tree page then navigates to `/`. `lastTreeId` marks the last-opened tree.
-- `auth.service.ts` — supabase-js: session signal, Google / magic-link sign-in, sign-out, `accessToken()`.
-  `configured` is false while `environment.ts` has placeholders.
-- `auth.interceptor.ts` — adds `Authorization: Bearer <token>` to `${apiUrl}/api/` requests only.
+- `auth.service.ts` — `session` signal from `GET /api/auth/session`, `signInWithGoogle()` (full-page redirect to
+  `/api/auth/google`), `signOut()` (`POST /api/auth/logout`). No sign-in library in the browser.
+- `auth.interceptor.ts` — `withCredentials` on `${apiUrl}/api/` requests; a 401 from them ends the session.
 - Routing (`app.routes.ts`): `/` → `trees-page.component.ts` (My trees, start a tree), `/t/:treeId` →
   `tree-page.component.ts` (header with tree picker, people list, tree view, editor, Settings / Members / Export /
   new-tree dialogs, not-found and error states), `**` → `/`.
@@ -127,7 +129,7 @@ PostgreSQL API in `server/`; Supabase for sign-in only. See README.md for setup 
 - `tree-layout.ts`, `tree-view.component.ts` — unchanged D3 hourglass layout and rendering.
 - `person-editor.component.ts` — draft via `linkedSignal`, Save/Revert, relationship actions; read-only
   (`fieldset[disabled]`, no action buttons) for viewers.
-- `src/environments/environment(.production).ts` — Supabase URL + publishable key + `apiUrl`. Public values only.
+- `src/environments/environment(.production).ts` — `appName`, `privacyContact`, `apiUrl`. Public values only.
 - Dev: `proxy.conf.json` forwards `/api` from `ng serve` to `localhost:3000`.
 
 ## Architecture — API (`server/`, Node 22.18+ runs the .ts files directly, no build step)
@@ -138,9 +140,11 @@ PostgreSQL API in `server/`; Supabase for sign-in only. See README.md for setup 
   under `/api/trees/:treeId` and needs membership (writes: editor; rename/delete: owner). `POST …/changes` (what the
   app uses: one edit, many records, one transaction), `POST …/import`, `GET/PATCH/DELETE /api/trees/:treeId`, plus
   the REST routes for people/families/children/spouses, built on the same code.
-- `src/auth.ts` — token check with `jose` against `<SUPABASE_URL>/auth/v1/.well-known/jwks.json`
-  (issuer `<SUPABASE_URL>/auth/v1`, audience `authenticated`). `memberships()` links pending `tree_members` rows
-  (added by email) to the Supabase user ID on sign-in. `authenticate` (401) → `requireTreeMember` (tree from the
+- `src/google.ts` — `/api/auth/google` (+ `/callback`, PKCE, state/nonce in a short-lived cookie), `/api/auth/session`,
+  `/api/auth/logout`. ID tokens checked with `jose` against Google's JWKS.
+- `src/auth.ts` — sessions (random token in the `kudumbam_session` HttpOnly cookie, SHA-256 hash in `sessions`, 30-day
+  sliding), `findOrCreateUser` (reuses an earlier user ID for the same email), `claimInvitations` links pending
+  `tree_members` rows (added by email) to the user ID on sign-in. `authenticate` (401) → `requireTreeMember` (tree from the
   URL; 404 when not a member, so IDs reveal nothing) → `requireRole(min)` (403; viewer < editor < owner).
 - `src/members-repo.ts` — `listMembers`, `addMember`, `changeRole`, `removeMember`; each locks the tree row and
   enforces "at least one owner".
@@ -153,10 +157,8 @@ PostgreSQL API in `server/`; Supabase for sign-in only. See README.md for setup 
 - `scripts/member.ts` — `npm run member -- trees | create-tree "<name>" <owner email> | add <email> [role] |
   remove <email> | list`, with `--tree <id or name>` when there is more than one tree. Keeps at least one owner.
 - `scripts/backup.ts` — `npm run backup`: every table to `data/backup-<time>.json`.
-- `test/api.test.ts` — 45 API tests (`npm test`, plain `node --test`). `test/e2e-server.ts` (`node test/e2e-server.ts`;
-  set `E2E_SUPABASE_URL` to the real project URL to reuse its storage key) — test-only API with a local signing key that prints
-  fake browser sessions (for manual browser testing; point `environment.ts` at `https://e2etest.supabase.co`
-  and key `sb_publishable_e2e` temporarily, then put the placeholders back).
+- `test/api.test.ts` — 45 API tests (`npm test`, plain `node --test`). `test/e2e-server.ts` (`node test/e2e-server.ts`) — test-only API
+  with a sign-in shortcut: open `http://localhost:4200/api/e2e/sign-in/editor` (or `viewer`, `stranger`).
 
 ## Conventions
 - Components use `inject()` and `@Component` only (no `input()`/`output()`/`viewChild()`), so the same files
@@ -167,7 +169,7 @@ PostgreSQL API in `server/`; Supabase for sign-in only. See README.md for setup 
   see `childSurname()` and `addParent()` in the store.
 - Never build a real family's data into the app or test fixtures; use made-up names.
 - Server code uses only erasable TypeScript (no enums, no parameter properties) and `.ts` import extensions.
-- Never put a Supabase secret key in `src/`. The server does not need one either.
+- Never put a secret (Google client secret, Supabase keys) in `src/`.
 
 ## Known limits / ideas
 - No live updates: other people's edits appear on reload or "Reload latest", or when a save hits a 409.
